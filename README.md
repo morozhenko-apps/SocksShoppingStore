@@ -75,7 +75,7 @@ See `LICENSE`.
 
 - CI workflow: `.github/workflows/test-and-report.yml`.
 - This public repository uses **GitHub-hosted Linux** for all pull requests,
-  routed branch checks and release-tag jobs. RunnerRouter dispatches with
+  routed branch checks and release-tag jobs. External dispatches use
   `runner=hosted`; it never selects the owner's local self-hosted runners.
   The source-enforced guard is `ci/test_runner_routing.py`.
 - Branch and pull-request runs execute only the fast Unit + Integration +
