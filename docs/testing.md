@@ -180,7 +180,7 @@ rather than committing raw generated output. No blanket XML/text ignore is neede
 Generated diagnostic snapshots were removed from tracking without changing the
 live Razor imports, runtime, tests, workflow or license inputs. Earlier content
 remains in Git history; current-tree cleanup is not a historical privacy purge.
-Follow the repository publication rules in [the agent guide](SOCKS_AGENT_GUIDE.md#repository-hygiene-and-publication-rules).
+Follow the repository publication rules in [the agent guide](../AGENTS.md#repository-hygiene-and-publication-rules).
 
 <a id="analysis-and-diagnostic-provenance"></a>
 <a id="milestones-and-preservation-map"></a>

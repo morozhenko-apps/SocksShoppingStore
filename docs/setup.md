@@ -14,11 +14,13 @@
 
 Edit `SocksShoppingStore/appsettings.json`:
 
-- `FreeTier`: enable guard and allowlist paths
+- `FreeTier`: `Enabled`, `BlockAllTraffic`, `BlockOnAzure`, `AllowPaths`
 - `RateLimiting`: `GlobalPerMinute`, `ApiPerMinute`
 - `Concurrency`: `MaxConcurrentRequests`
 - `Status`: `AllowIPs` for `/_status`, `LatencyWindowSize`
 - `Legal`: controller name and contact email
+- `Repository`: `Provider` (`InMemory` or `Json`) and `Json:Path`
+- `HttpsRedirect:Enabled`: may be false for the existing CI HTTP mode
 
 For development overrides, use `appsettings.Development.json`.
 
@@ -30,7 +32,8 @@ Configure `SocksShoppingStore/appsettings.json` → `Stripe`:
 
 - `PublishableKey` — `pk_test_*`
 - `SecretKey` — **must** be `sk_test_*` (non-test keys are rejected)
-- `WebhookSecret` — optional (only needed if you use Stripe webhooks locally)
+- `WebhookSecret` — optional for the demo webhook; keep secret values in approved local custody, not tracked settings.
+- `UseTestModeBanner`, `SuccessReturnPath`, `CancelReturnPath` — demo UI and return-path settings
 
 If Stripe keys are missing/invalid, the checkout flow falls back to a local “finalize order” demo path.
 

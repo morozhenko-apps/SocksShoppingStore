@@ -29,7 +29,7 @@
 - Архитектура (EN): `docs/architecture.md`
 - Установка (EN): `docs/setup.md`
 - Тестирование (EN): `docs/testing.md`
-- Гайд для агента: `docs/SOCKS_AGENT_GUIDE.md`
+- Инструкции для агента и контрибьюторов: [AGENTS.md](AGENTS.md)
 
 ## Лицензия
 

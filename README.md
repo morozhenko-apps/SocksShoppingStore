@@ -29,12 +29,11 @@ A simple ASP.NET Core MVC demo app for browsing fun “job-themed” socks, addi
 
 | Owner | Scope |
 | --- | --- |
-| [Agent guide](docs/SOCKS_AGENT_GUIDE.md) | Handoff, runtime invariants, routes and code entrypoints |
+| [Agent instructions](AGENTS.md) | Engineering, contributor and publication policy |
 | [Overview](docs/overview.md) | Purpose, implemented scope, constraints and explicitly future roadmap |
 | [Architecture](docs/architecture.md) | Pipeline, API/controllers, localization, guards, metrics and storage |
 | [Setup](docs/setup.md) | Local run, configuration, test-mode Stripe and current-session test settings |
 | [Testing](docs/testing.md) | Test categories, fast/UI commands, CI lanes, coverage and reporting |
-| [Contributing](docs/contributing.md) | Change/review discipline and test selection |
 | [Runner isolation record](docs/PUBLIC_ACTIONS_RUNNER_ISOLATION_2026-10-18.md) | Dated risk/decision and source-versus-live verification limits |
 
 API, localization, security/limits and metrics are owned by Architecture and the

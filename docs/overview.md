@@ -12,11 +12,10 @@ The five core guides retain distinct ownership:
 - [Setup](setup.md) — local run, configuration, Stripe and test environment.
 - [Architecture](architecture.md) — code map, pipeline, endpoints and core flows.
 - [Testing](testing.md) — commands, categories, CI lanes, coverage and evidence.
-- [Agent guide](SOCKS_AGENT_GUIDE.md) — high-signal handoff and runtime invariants.
+- [Agent instructions](../AGENTS.md) — sole enduring engineering and contributor policy.
 
-[Contributing](contributing.md) is contributor/review guidance; the
-[runner-isolation record](PUBLIC_ACTIONS_RUNNER_ISOLATION_2026-10-18.md) is dated
-risk/verification evidence. Neither is a replacement product contract. Keep the
+The [runner-isolation record](PUBLIC_ACTIONS_RUNNER_ISOLATION_2026-10-18.md) is dated
+risk/verification evidence. It is not a replacement product contract. Keep the
 Russian root README, component/dependency licenses and working Razor inputs in
 their existing roles. A source check does not prove a live CI deployment.
 
@@ -70,8 +69,6 @@ repository cleanup.
   The workflow contains a tagged-release instrumentation step; actual collected
   coverage and successful publication require a matching run receipt.
 
-## Contributing Guidelines (short)
+## Contributing
 
-- Prefer English for PRs and commit messages.
-- Keep changes small and focused; update/extend tests with behavior changes.
-- Use Conventional Commits style (e.g., `feat: ...`, `fix: ...`).
+Follow the [sole agent and contributor instructions](../AGENTS.md).

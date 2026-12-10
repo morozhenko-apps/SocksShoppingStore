@@ -19,24 +19,166 @@ This is a classic ASP.NET Core MVC app structured by responsibility:
 - Concurrency limiter middleware (in‑process cap, fast‑fail on saturation)
 - Rate limiter (global default + named `api` policy) with friendly 429 body
 - Session and MVC routing
-- Operational endpoints: `GET /healthz`, `GET /robots.txt`, `GET /_status`
+- Operational endpoints: `GET /healthz`, `GET /robots.txt`, `GET /_status` (IP allowlisted)
 
-## Controllers
+## HTTP entrypoints
 
-- `HomeController`: catalog listing with optional `q` search; localized texts
-- `ProductsController`: product details (`/Products/Details?id=`)
-- `ProductsApiController` (`[Route("api/products")]`): returns all products as JSON; `[EnableRateLimiting("api")]`
-- `CartController`: session‑backed cart (add/remove/delete/clear)
-- `CheckoutController`: checkout form → review → Stripe Checkout redirect (test mode) → return pages
-- `StripeWebhookController`: `POST /webhooks/stripe` to process Stripe events (optional)
-- `LegalController`: static legal pages (TOS/Privacy)
-- `LocalizationController`: POST culture switch with safe local redirect
+### UI
 
-## UI Notes
+- Catalog:
+  - `GET /` (`HomeController.Index`)
+- Product details:
+  - `GET /Products/Details?id=<int>` (`ProductsController.Details`)
+- Cart:
+  - `GET /Cart` (`CartController.Index`)
+- Checkout:
+  - `GET /Checkout` (`CheckoutController.Index`)
+  - `POST /Checkout` (validate + store draft in session)
+  - `GET /Checkout/Review` (view draft)
+  - `POST /Checkout/Confirm` (redirect to Stripe Checkout OR fallback finalize)
+  - `GET /Checkout/ReturnSuccess` (finalize after success)
+  - `GET /Checkout/PaymentFailed` (cancel)
+  - `GET /Checkout/ThankYou` (display last order)
 
-- Navbar search: compact dropdown near the language selector
-- Catalog filters: Price (min–max), Sort (buttons with icons)
-- Lazy load: a “Load more” button fetches `/api/products?page=N&pageSize=M` and appends cards client‑side (no infinite scroll)
+### JSON API
+
+- Products:
+  - `GET /api/products` (`ProductsApiController.GetAllProducts`)
+  - `GET /api/products/{id}` (`ProductsApiController.GetProduct`)
+
+### Operational
+
+- Health:
+  - `GET /healthz`
+- Robots:
+  - `GET /robots.txt`
+- Status/metrics:
+  - `GET /_status` (IP allowlist)
+
+### Webhooks
+
+- Stripe webhook:
+  - `POST /webhooks/stripe` (`StripeWebhookController.Handle`) — optional; verifies Stripe signature if `Stripe:WebhookSecret` is configured
+
+
+## Core application flows
+
+### Catalog browsing
+
+Controller: `HomeController.Index`.
+
+Inputs:
+
+- `q` — substring search in product name/description
+- `sort` — `name_asc|name_desc|price_asc|price_desc`
+- `minPrice` / `maxPrice`
+- `page` / `pageSize`
+
+Important:
+
+- Products are localized based on `CultureInfo.CurrentUICulture`.
+
+UI implementation:
+
+- The catalog grid uses a **Load more** button.
+- Client-side script is `SocksShoppingStore/wwwroot/js/site.js`:
+  - Fetches `/api/products?page=N&pageSize=M&q=...&sort=...&minPrice=...&maxPrice=...`
+  - Appends cards into `#catalog-grid`.
+
+### Products API: caching / ETag
+
+Controller: `ProductsApiController`.
+
+Behavior:
+
+- Filtering/sorting/paging as above.
+- Response sets:
+  - `ETag` computed from JSON SHA-256
+  - `Last-Modified` (a process-wide timestamp)
+  - `Cache-Control: public, max-age=60`
+  - `X-Total-Count` (before paging)
+- Supports conditional requests:
+  - `If-None-Match` and `If-Modified-Since` → `304`
+
+### Cart
+
+Storage:
+
+- Session key: `Cart` (serialized `ShoppingCart`)
+
+Implementation notes:
+
+- `ShoppingCart.RemoveItem` does **not** decrement below 1 (use `DeleteItem` to remove completely).
+- `ShoppingCart.SetQuantity` deletes item if `quantity <= 0`.
+
+Controller: `CartController`.
+
+AJAX behavior:
+
+- Add to cart links have `js-add-to-cart` and are intercepted by `wwwroot/js/site.js`.
+- AJAX uses `Accept: application/json` to get a JSON response.
+- JSON responses include cart summary and (if applicable) updated item subtotal.
+
+ReturnUrl rules:
+
+- `AddToCart` prefers explicit `returnUrl` if local.
+- Else it uses safe `Referer` fallback (not from `/Cart`).
+
+### Checkout (Stripe test-mode)
+
+Controller: `CheckoutController`.
+
+Session keys:
+
+- `OrderDraft` — `Order` created from checkout form + current cart
+- `LastOrder` — finalized order shown on Thank You
+
+Stripe session flow:
+
+- `POST /Checkout/Confirm`:
+  - Attempts to create a Stripe Checkout session using `StripeCheckoutService`.
+  - If successful:
+    - Saves draft in `PaymentSessionStore` keyed by Stripe session id
+    - Redirects user to `session.Url`
+  - If Stripe fails (missing key, invalid key, network, etc.):
+    - Falls back to local finalize:
+      - `LastOrder` set
+      - `Cart` cleared
+      - `OrderDraft` cleared
+      - Redirect to `ThankYou`
+
+Stripe constraints:
+
+- `StripeCheckoutService` refuses non-test secret keys.
+  - `Stripe:SecretKey` must start with `sk_test_`.
+
+Webhook:
+
+- `StripeWebhookController` validates signature with `Stripe:WebhookSecret`.
+- It marks a session as completed in `PaymentSessionStore` on `checkout.session.completed`.
+
+
+## Localization
+
+Supported UI cultures: `en`, `ru`.
+
+Culture providers:
+
+- Query string provider
+- Cookie provider
+
+Culture switch endpoint:
+
+- `POST /Localization/Set` (writes `CookieRequestCultureProvider.DefaultCookieName`)
+
+Product localization:
+
+- Implemented via `Services/ProductCatalogLocalizer`.
+- RU translations are a simple in-memory map by product id.
+
+---
+
+The legal controller serves static TOS/privacy pages. The localization controller uses a safe local redirect. Navbar search remains near the language selector; the catalog uses explicit Load more, not infinite scroll.
 
 ## Middleware
 
@@ -52,11 +194,11 @@ This is a classic ASP.NET Core MVC app structured by responsibility:
 - `JsonProductRepository`: optional JSON file storage (configurable path)
 - `StripeCheckoutService`: creates Stripe Checkout session (guards against non-test secret keys)
 - `PaymentSessionStore`: in-memory store for Stripe session → order draft status
-- `RequestMetrics`: rolling latency window + counts; exposed via `/_status`
+- `RequestMetrics`: rolling latency window + counts and p50/p95/p99 latency; exposed via IP-allowlisted `/_status`
 
 ## Configuration
 
-`SocksShoppingStore/appsettings.json` provides:
+[Setup](setup.md#configuration) owns logical configuration and local overrides. Application option groups are:
 
 - `FreeTier`: feature toggle, Azure detection, allowlist paths
 - `RateLimiting`: `GlobalPerMinute`, `ApiPerMinute`
@@ -73,7 +215,7 @@ Testing details live in `docs/testing.md`.
 
 Status: SOURCE/DEMO GUARD VERIFIED LOCALLY; current demo contract unchanged. Audit F08 identifies
 process-local PaymentSessionStore state, not a demonstrated defect in this QA
-showcase. The agent guide explicitly specifies Stripe test-mode checkout;
+showcase. The product contract specifies Stripe test-mode checkout;
 StripeCheckoutService already rejects missing/non-sk_test_ keys before creating
 the SDK client. No live checkout or durable order-processing contract is promised.
 
