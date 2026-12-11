@@ -1,13 +1,10 @@
-# Contributor and agent entrypoint
+# AGENTS.md
 
-## Branch lifecycle and current development baseline
+The `dev` branch is the authoritative source of current development instructions, documentation, architecture, backlog and project status. This release-branch file is only an entrypoint.
 
-- Before starting each task or resuming interrupted work, fetch the remote refs and read the current agent instructions, relevant contracts, source and backlog from `origin/dev`. Treat it as the authoritative development baseline; do not rely on stale local refs or the release branch. If the remote baseline cannot be verified, report the limitation and do not assume it is current.
-- For new implementation, testing, refactoring or documentation work, create a dedicated task branch from the verified latest `origin/dev`. Reuse an existing task branch only for its own unfinished work; reconcile concurrent changes without overwriting them. This workflow takes precedence over older direct-to-dev guidance. Merge into `dev` only within the authorized scope; promote `dev` to the release branch only with explicit owner approval.
-- Never delete, force-push or rewrite `main`, `master`, `dev`, `staging`, `release/*`, the default branch or other permanent/protected branches. Never use blanket branch deletion or change repository protection settings as routine cleanup.
-- After an authorized successful merge, fetch the actual remote state and verify that the task's complete intended changes are integrated, including squash/rebase merges. Confirm that the temporary branch belongs to the task, has no additional unmerged commits or local changes, is not used by another worktree/agent or dependent branch, and has no open PR. Only then delete its remote and local refs where available (without force); an already-deleted ref is acceptable. If safe deletion cannot be verified or completed, retain the branch and report why. Do not delete unrelated branches.
-- Branch cleanup is part of task completion after integration, not permission to merge, push, publish or delete unmerged work. Preserve existing approval, testing, CI, security and release gates. Report remaining cleanup blockers concisely; do not create a cleanup journal.
-
-Read [the agent guide](docs/SOCKS_AGENT_GUIDE.md) before work. Its engineering
-requirements and [publication rules](docs/SOCKS_AGENT_GUIDE.md#repository-hygiene-and-publication-rules)
-apply to all contributors, agents and automated processes.
+- Before starting or resuming any task, fetch the remote refs and read `AGENTS.md` from the latest `origin/dev` (for example, `git show origin/dev:AGENTS.md`) and its referenced documents at the same development baseline.
+- If the current remote instructions cannot be accessed or verified, report the blocker; do not rely on stale release-branch instructions.
+- Follow the current development workflow, including task branches, verified merges and safe branch cleanup. Never delete or rewrite permanent branches, including `main`, `master`, `dev`, `staging` and `release/*`.
+- Never promote development changes, trigger deployments or publish releases without explicit owner approval.
+- During an authorized release merge, retain this short entrypoint in the release branch; resolve any conflict in this file deliberately. Keep full instructions only in `dev` and do not overwrite them with this entrypoint.
+- Preserve all applicable security, testing, publication and release gates from the current development instructions. Do not copy development-only documentation into the release branch outside an authorized release.
