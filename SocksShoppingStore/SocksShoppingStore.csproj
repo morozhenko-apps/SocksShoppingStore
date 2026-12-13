@@ -15,6 +15,7 @@
     <PackageReference Include="jQuery.Validation" Version="1.21.0" />
     <PackageReference Include="QuestPDF" Version="2025.7.4" />
     <PackageReference Include="Stripe.net" Version="[43.0.0]" />
+    <PackageReference Include="Newtonsoft.Json" Version="[13.0.4]" />
   </ItemGroup>
 
 </Project>
