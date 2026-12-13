@@ -1,6 +1,8 @@
 from pathlib import Path
 import importlib.util
 import os
+import json
+import zipfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -41,7 +43,8 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("coverage-ui/coverage.cobertura.xml", TEXT)
         self.assertNotIn("Coverage Unavailable", TEXT)
         self.assertNotIn("COVERAGE_FAILED", TEXT)
-        self.assertEqual(TEXT.count("actions/upload-artifact@"), 1)
+        self.assertEqual(TEXT.split("\n  manual-ui:\n", 1)[0].count("actions/upload-artifact@"), 1)
+        self.assertIn("name: allure-results-ui", TEXT.split("\n  manual-ui:\n", 1)[1])
         self.assertIn("release-candidate/manifest.json", TEXT)
 
 
@@ -59,7 +62,8 @@ class CandidateTest(unittest.TestCase):
 
     def test_previous_delivery_missing_evidence_and_attempt(self):
         env = {"GITHUB_SHA": "a" * 40, "GITHUB_REF_NAME": "v1.2.3", "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}
-        with patch.dict(os.environ, env), patch.object(candidate, "api", return_value={"total_count": 0, "workflow_runs": []}):
+        current = {"id": 7, "head_branch": "v1.2.3"}
+        with patch.dict(os.environ, env), patch.object(candidate, "api", return_value={"total_count": 1, "workflow_runs": [current]}):
             self.assertTrue(candidate.previous_delivery_is_clear("Deliver app to Azure"))
             with patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "2"}):
                 with self.assertRaises(ValueError):
@@ -67,9 +71,39 @@ class CandidateTest(unittest.TestCase):
         run = {"id": 6, "head_branch": "v1.2.3", "status": "completed", "run_attempt": 1}
         jobs = {"total_count": 1, "jobs": [{"name": "Deliver app to Azure", "steps": [
             {"name": "Deploy to Azure App Service", "conclusion": "failure"}]}]}
-        with patch.dict(os.environ, env), patch.object(candidate, "api", side_effect=[{"total_count": 1, "workflow_runs": [run]}, jobs]):
+        with patch.dict(os.environ, env), patch.object(candidate, "api", side_effect=[{"total_count": 2, "workflow_runs": [current, run]}, jobs]):
             with self.assertRaises(ValueError):
                 candidate.previous_delivery_is_clear("Deliver app to Azure")
+
+    def test_missing_current_run_is_not_reusable(self):
+        env = {"GITHUB_SHA": "a" * 40, "GITHUB_REF_NAME": "v1.2.3", "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}
+        with patch.dict(os.environ, env), patch.object(candidate, "api", return_value={"total_count": 0, "workflow_runs": []}):
+            with self.assertRaises(ValueError):
+                candidate.previous_delivery_is_clear("Deliver app to Azure")
+
+    def test_archive_roundtrip_and_changed_bytes(self):
+        env = {"GITHUB_SHA": "a" * 40, "GITHUB_REF_NAME": "v1.2.3"}
+        cwd = Path.cwd()
+        with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, env):
+            try:
+                os.chdir(work)
+                Path("publish").mkdir()
+                Path("publish/SocksShoppingStore.dll").write_bytes(b"fixture")
+                for name in ("site/index.html", "site/allure/index.html", "site/coverage/index.html"):
+                    path = Path(name)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("fixture")
+                candidate.build()
+                candidate.verify()
+                Path("site").rename("original-site")
+                candidate.extract_reports()
+                self.assertEqual(Path("site/allure/index.html").read_text(), "fixture")
+                with (candidate.ROOT / "app.zip").open("ab") as stream:
+                    stream.write(b"changed")
+                with self.assertRaises(ValueError):
+                    candidate.verify()
+            finally:
+                os.chdir(cwd)
 
     def test_cleanup_refuses_unrelated_artifact(self):
         env = {"ARTIFACT_ID": "3", "GITHUB_RUN_ID": "7"}

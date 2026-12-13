@@ -374,6 +374,11 @@ jobs:
           IGNORE_CERT_ERRORS: '0'
         run: |
           dotnet test SocksShoppingStore.Tests/SocksShoppingStore.Tests.csproj -c Release --filter "TestCategory=UI-Smoke" --logger "trx;LogFileName=ui.trx"
-      - name: Retain manual UI evidence in job logs only
+      - name: Upload Allure results
         if: always()
-        run: echo "Raw browser diagnostics are not uploaded from the public repository."
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
+        with:
+          name: allure-results-ui
+          path: |
+            allure-results
+            **/allure-results

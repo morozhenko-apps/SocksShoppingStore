@@ -205,8 +205,10 @@ def previous_delivery_is_clear(job_name):
     data = api(f"/actions/workflows/test-and-report.yml/runs?event=workflow_dispatch&head_sha={revision}&per_page=100")
     runs = data["workflow_runs"]
     require(len(runs) < 100 and data["total_count"] == len(runs))
+    require(sum(run['id'] == run_id for run in runs) == 1)
     for run in runs:
         if run["id"] == run_id:
+            require(run['head_branch'] == tag or run.get('display_title') == f'release-v1:{tag}:{revision}')
             continue
         if run["head_branch"] != tag and run.get("display_title") != f"release-v1:{tag}:{revision}":
             # Other branch runs on the same revision cannot publish.
@@ -218,9 +220,19 @@ def previous_delivery_is_clear(job_name):
         for job in jobs["jobs"]:
             if job["name"] in (job_name, "Full release regression and deployment"):
                 # The legacy combined job could already have deployed.
-                for step in job.get("steps", []):
-                    if step["name"] in ("Deploy to Azure App Service", "Deploy Reports to GitHub Pages"):
-                        require(step["conclusion"] == "skipped")
+                if job.get("conclusion") == "skipped":
+                    continue
+                steps = job["steps"]
+                require(isinstance(steps, list) and steps)
+                delivery = [step for step in steps
+                            if step["name"] in ("Deploy to Azure App Service", "Deploy Reports to GitHub Pages")]
+                if job["name"] == job_name:
+                    require(len(delivery) == 1)
+                # The new combined-name quality job is distinguishable only
+                # by its exact candidate-upload step, never by absent steps alone.
+                elif not delivery:
+                    require(any(step["name"] == "Upload exact temporary release candidates" for step in steps))
+                require(all(step["conclusion"] == "skipped" for step in delivery))
     return True
 
 
