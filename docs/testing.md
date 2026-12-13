@@ -110,7 +110,7 @@ The aggregate gate independently verifies the two immutable candidate digests. T
 
 ### Manual UI run
 
-Explicit branch workflow_dispatch with run_ui=true selects the hosted UI smoke job without deployment. Raw browser diagnostics remain job-local. The ordinary quick partition is independent.
+Explicit branch workflow_dispatch with run_ui=true selects the hosted UI smoke job without deployment. The existing manually requested UI Allure artifact is a non-release diagnostic output and retains its previous policy. The ordinary quick partition is independent.
 
 The [isolation record](PUBLIC_ACTIONS_RUNNER_ISOLATION_2026-10-18.md) retains the historical risk and distinguishes current source from live runner proof.
 
