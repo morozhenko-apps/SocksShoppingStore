@@ -1,8 +1,9 @@
 name: Tests and Deployment
+run-name: ${{ github.event_name == 'pull_request' && format('preflight-pr-v1:{0}:{1}', github.event.pull_request.number, github.sha) || (github.ref_type == 'tag' && format('release-v1:{0}:{1}', github.ref_name, github.sha) || format('Tests {0}', github.ref_name)) }}
 
 on:
   pull_request:
-    branches: [ main ]
+    branches: [main, dev]
   workflow_dispatch:
     inputs:
       runner:
@@ -13,7 +14,7 @@ on:
         options:
           - hosted
       run_ui:
-        description: "Run UI tests manually"
+        description: "Run UI tests manually on a branch"
         required: false
         default: "false"
 
@@ -21,42 +22,33 @@ permissions:
   contents: read
 
 concurrency:
-  group: socks-shopping-store-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  group: socks-shopping-store-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   quick:
     name: Fast branch / PR checks
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch')
-    # Never execute public pull request code on owner-controlled infrastructure.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Prepare isolated self-hosted environment
-        if: ${{ runner.environment == 'self-hosted' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update
-          apt-get install -y --no-install-recommends bash ca-certificates curl git gzip tar unzip xz-utils
-          rm -rf /var/lib/apt/lists/*
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify public runner selection contracts
-        run: python3 ci/test_runner_routing.py
-
+      - name: Verify exact integration identity
+        run: python3 ci/ci-pr-identity.py
+      - name: Verify CI admission and release contracts
+        run: python3 -m unittest discover -s ci -p 'test_*.py' -v
       - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # actions/setup-dotnet@v6.0.0
         with:
           dotnet-version: '8.0.x'
-
-      - name: Restore
+      - name: Restore and reject high/critical vulnerable dependencies
         run: |
-          dotnet restore SocksShoppingStore/SocksShoppingStore.csproj
-          dotnet restore SocksShoppingStore.Tests/SocksShoppingStore.Tests.csproj
+          set -euo pipefail
+          dotnet restore SocksShoppingStore/SocksShoppingStore.csproj -p:NuGetAudit=true -p:NuGetAuditMode=all -p:WarningsAsErrors=NU1903%3BNU1904
+          dotnet restore SocksShoppingStore.Tests/SocksShoppingStore.Tests.csproj -p:NuGetAudit=true -p:NuGetAuditMode=all -p:WarningsAsErrors=NU1903%3BNU1904
 
       - name: Run fast tests
         env:
@@ -64,80 +56,52 @@ jobs:
           USE_TEST_FACTORY: '1'
           RUN_UI_TESTS: '0'
         run: |
-          dotnet test SocksShoppingStore.Tests/SocksShoppingStore.Tests.csproj -c Release \
+          dotnet test SocksShoppingStore.Tests/SocksShoppingStore.Tests.csproj -c Release --no-restore \
             --filter "TestCategory=Unit|TestCategory=Integration|TestCategory=API-Smoke" \
             --logger "trx;LogFileName=quick.trx"
 
   main-tests:
     name: Full release regression and deployment
     if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag'
-    # Native publication and reports remain on trusted provider infrastructure.
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.candidate.outputs.artifact-id }}
+    env:
+      ASPNETCORE_ENVIRONMENT: Development
+      DOTNET_ENVIRONMENT: Development
+      RateLimiting__GlobalPerMinute: '1000'
+      RateLimiting__ApiPerMinute: '1000'
+      FreeTier__Enabled: 'false'
+      HttpsRedirect__Enabled: 'false'
     steps:
-      - name: Prepare isolated self-hosted environment
-        if: ${{ runner.environment == 'self-hosted' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            bash ca-certificates chromium chromium-driver curl git sudo
-          rm -rf /var/lib/apt/lists/*
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
         with:
           fetch-depth: 0
-          fetch-tags: true
+          persist-credentials: false
+
       - name: Verify annotated release tag is current main HEAD
         shell: bash
         run: |
           set -euo pipefail
-          [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-            echo "::error::Release tag must match vX.Y.Z"
-            exit 1
-          }
-          git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
-          [[ "$(git cat-file -t "refs/tags/${GITHUB_REF_NAME}")" == "tag" ]] || {
-            echo "::error::Release tag must be annotated"
-            exit 1
-          }
+          [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(git cat-file -t "refs/tags/${GITHUB_REF_NAME}")" = tag
           git fetch --no-tags origin main:refs/remotes/origin/main
-          [[ "$(git rev-parse HEAD)" == "$(git rev-parse refs/remotes/origin/main)" ]] || {
-            echo "::error::Release tag must point to current origin/main HEAD"
-            exit 1
-          }
+          test "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Verify release contracts
+        run: python3 -m unittest discover -s ci -p 'test_*.py' -v
       - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # actions/setup-dotnet@v6.0.0
         with:
           dotnet-version: '8.0.x'
-      - name: Restore
+      - name: Restore and reject high/critical vulnerable dependencies
         run: |
-          dotnet restore SocksShoppingStore/SocksShoppingStore.csproj
-          dotnet restore SocksShoppingStore.Tests/SocksShoppingStore.Tests.csproj
-      - name: Install coverlet.console tool
-        run: dotnet tool update --global coverlet.console
-      - name: Start app (HTTP)
-        env:
-          ASPNETCORE_ENVIRONMENT: Development
-          DOTNET_ENVIRONMENT: Development
-          RateLimiting__GlobalPerMinute: '1000'
-          RateLimiting__ApiPerMinute: '1000'
-          FreeTier__Enabled: 'false'
-          HttpsRedirect__Enabled: 'false'
-        run: |
-          # Build first to surface compile errors in logs
-          dotnet build SocksShoppingStore/SocksShoppingStore.csproj -c Release
-          # Start app and capture logs
-          nohup bash -c "dotnet run -c Release --project SocksShoppingStore/SocksShoppingStore.csproj --urls http://127.0.0.1:5123 --no-launch-profile" > app.log 2>&1 &
-          for i in {1..30}; do
-            if curl -fsS "http://127.0.0.1:5123/healthz" >/dev/null; then echo up; break; fi
-            sleep 1
-          done
-          if ! curl -fsS "http://127.0.0.1:5123/healthz" >/dev/null; then
-            echo 'App failed to start'; echo '--- app.log (tail) ---'; tail -n 200 app.log || true; exit 1;
-          fi
+          set -euo pipefail
+          dotnet restore SocksShoppingStore/SocksShoppingStore.csproj -p:NuGetAudit=true -p:NuGetAuditMode=all -p:WarningsAsErrors=NU1903%3BNU1904
+          dotnet restore SocksShoppingStore.Tests/SocksShoppingStore.Tests.csproj -p:NuGetAudit=true -p:NuGetAuditMode=all -p:WarningsAsErrors=NU1903%3BNU1904
+
       - name: Run non-UI tests (coverage)
         env:
           BASE_URL: http://127.0.0.1:5123
@@ -145,33 +109,17 @@ jobs:
           IGNORE_CERT_ERRORS: '0'
           USE_TEST_FACTORY: '1'
         run: |
-          dotnet test SocksShoppingStore.Tests/SocksShoppingStore.Tests.csproj -c Release \
+          dotnet test SocksShoppingStore.Tests/SocksShoppingStore.Tests.csproj -c Release --no-restore \
             --filter "TestCategory=Unit|TestCategory=Integration|TestCategory=API-Smoke" \
             --logger "trx;LogFileName=main.trx" \
             --settings coverlet.runsettings \
             --results-directory SocksShoppingStore.Tests/TestResults/Coverage
-      - name: Run UI smoke tests (no coverage)
-        env:
-          BASE_URL: http://127.0.0.1:5123
-          RUN_UI_TESTS: '1'
-          IGNORE_CERT_ERRORS: '0'
-          USE_TEST_FACTORY: '0'
-        run: |
-          dotnet test SocksShoppingStore.Tests/SocksShoppingStore.Tests.csproj -c Release \
-            --filter "TestCategory=UI-Smoke" \
-            --logger "trx;LogFileName=ui.trx" \
-            --results-directory SocksShoppingStore.Tests/TestResults/UI
-      - name: Aggregate Allure results
-        shell: bash
-        run: |
-          rm -rf allure-results || true
-          mkdir -p allure-results
-          # Copy all allure-results produced by tests into a single folder
-          find . -type d -name "allure-results" | while read d; do
-            cp -r "$d"/. allure-results/ || true
-          done
-          echo "Aggregated files:"; ls -la allure-results || true
-
+      - name: Install coverlet.console tool
+        run: dotnet tool update --global coverlet.console
+      - name: Run instrumented UI smoke once
+        run: bash ci/run-ui-coverage.sh
+      - name: Prepare public Allure results
+        run: python3 ci/release_candidate.py reports
       - name: Setup Java (for Allure CLI)
         if: success()
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # actions/setup-java@v6.1.0
@@ -185,15 +133,10 @@ jobs:
         run: |
           set -euo pipefail
           VER=2.24.0
-          curl -sSL -o allure.tgz https://github.com/allure-framework/allure2/releases/download/$VER/allure-$VER.tgz
+          curl -fsSL -o allure.tgz https://github.com/allure-framework/allure2/releases/download/$VER/allure-$VER.tgz
           sudo tar -zxf allure.tgz -C /opt/
           sudo ln -sf /opt/allure-$VER/bin/allure /usr/local/bin/allure
           allure --version
-
-      - name: Generate Allure report
-        if: success()
-        run: |
-          allure generate --clean allure-results -o allure-report
 
       - name: Install ReportGenerator CLI (local)
         if: success()
@@ -206,9 +149,9 @@ jobs:
         run: |
           set -euo pipefail
           ./tools/reportgenerator \
-            -reports:"**/coverage.cobertura.xml;**/coverage.opencover.xml" \
+            -reports:"SocksShoppingStore.Tests/TestResults/Coverage/**/coverage.cobertura.xml;coverage-ui/coverage.cobertura.xml" \
             -targetdir:"coverage-report" \
-            -reporttypes:"Html;Badge" || echo "COVERAGE_FAILED=1" >> $GITHUB_ENV
+            -reporttypes:"Html;Badge"
 
       - name: Add coverage metrics to Allure environment
         if: success()
@@ -216,7 +159,7 @@ jobs:
         run: |
           set -euo pipefail
           # Generate TextSummary to parse key metrics (do not create files)
-          summary=$(./tools/reportgenerator -reports:"**/coverage.cobertura.xml;**/coverage.opencover.xml" -targetdir:"coverage-report" -reporttypes:"TextSummary" 2>&1 || true)
+          summary=$(./tools/reportgenerator -reports:"SocksShoppingStore.Tests/TestResults/Coverage/**/coverage.cobertura.xml;coverage-ui/coverage.cobertura.xml" -targetdir:"coverage-report" -reporttypes:"TextSummary" 2>&1)
           line=$(echo "$summary" | sed -n 's/^.*Line coverage:[[:space:]]*\([0-9.]*%\).*/\1/p' | head -n1)
           branch=$(echo "$summary" | sed -n 's/^.*Branch coverage:[[:space:]]*\([0-9.]*%\).*/\1/p' | head -n1)
           method=$(echo "$summary" | sed -n 's/^.*Method coverage:[[:space:]]*\([0-9.]*%\).*/\1/p' | head -n1)
@@ -229,6 +172,11 @@ jobs:
             [ -n "$class" ] && echo "Coverage.Class=$class" || true
           } > allure-results/environment.properties
 
+      - name: Generate Allure report
+        if: success()
+        run: |
+          allure generate --clean allure-results -o allure-report
+
       - name: Build Pages site (Allure + Coverage)
         if: success()
         shell: bash
@@ -236,24 +184,10 @@ jobs:
           set -euo pipefail
           rm -rf site || true
           mkdir -p site/allure site/coverage
-          cp -r allure-report/* site/allure/ || true
-          if [ -d coverage-report ] && ls -1 coverage-report/* >/dev/null 2>&1; then
-            cp -r coverage-report/* site/coverage/ || true
-          else
-            printf '%s\n' \
-              '<!DOCTYPE html>' \
-              '<html lang="en">' \
-              '<head>' \
-              '  <meta charset="utf-8" />' \
-              '  <title>Coverage Unavailable</title>' \
-              '</head>' \
-              '<body>' \
-              '  <h1>Coverage Unavailable</h1>' \
-              '  <p>The coverage report was not generated for this run.</p>' \
-              '</body>' \
-              '</html>' \
-              > site/coverage/index.html
-          fi
+          test -f allure-report/index.html
+          cp -r allure-report/. site/allure/
+          test -f coverage-report/index.html
+          cp -r coverage-report/. site/coverage/
           printf '%s\n' \
             '<!DOCTYPE html>' \
             '<html lang="en">' \
@@ -271,72 +205,150 @@ jobs:
             '</html>' \
             > site/index.html
 
+      - name: Publish app (Release)
+        run: |
+          dotnet publish SocksShoppingStore/SocksShoppingStore.csproj -c Release --no-restore -p:DebugType=None -p:DebugSymbols=false -o ./publish
+      - name: Validate and freeze exact release candidates
+        run: python3 ci/release_candidate.py build
+      - name: Upload exact temporary release candidates
+        id: candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: socks-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            release-candidate/app.zip
+            release-candidate/reports.zip
+            release-candidate/manifest.json
+          if-no-files-found: error
+          retention-days: 1
+
+  quality-gate:
+    name: Aggregate Build/Quality Gate
+    needs: main-tests
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && needs.main-tests.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download exact validated candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.main-tests.outputs.artifact-id }}
+          path: release-candidate
+      - name: Verify immutable candidates
+        run: python3 ci/release_candidate.py verify
+
+  deliver-pages:
+    name: Deliver and verify reports
+    needs: [main-tests, quality-gate]
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && needs.quality-gate.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: socks-pages-delivery
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download exact validated candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.main-tests.outputs.artifact-id }}
+          path: release-candidate
+      - name: Verify and extract reports
+        run: python3 ci/release_candidate.py extract-reports
+      - name: Reconcile previous Pages delivery
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/release_candidate.py pages-admission
       - name: Deploy Reports to GitHub Pages
-        if: success()
+        if: steps.pages.outputs.deliver == 'true'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: site
           publish_branch: gh-pages
+      - name: Verify Pages destination bytes
+        run: python3 ci/release_candidate.py pages-verify
 
-      - name: Publish app (Release)
-        if: success() && github.ref_type == 'tag'
-        run: |
-          dotnet restore SocksShoppingStore/SocksShoppingStore.csproj
-          dotnet publish SocksShoppingStore/SocksShoppingStore.csproj -c Release -o ./publish
+  deliver-azure:
+    name: Deliver app to Azure
+    needs: [main-tests, quality-gate]
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && needs.quality-gate.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: socks-azure-delivery
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
+      - name: Download exact validated candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.main-tests.outputs.artifact-id }}
+          path: release-candidate
+      - name: Verify immutable candidates
+        run: python3 ci/release_candidate.py verify
+      - name: Refuse ambiguous Azure repeat
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/release_candidate.py azure-admission
       - name: Deploy to Azure App Service
-        if: success() && github.ref_type == 'tag'
+        id: azure
         uses: azure/webapps-deploy@v3
         with:
           publish-profile: ${{ secrets.AZURE_PUBLISH_PROFILE }}
-          package: ./publish
-      - name: UI coverage (instrument server with coverlet) and run UI smoke
-        if: success()
-        shell: bash
+          package: release-candidate/app.zip
+      - name: Require Azure delivery acknowledgement
         env:
-          OWNER: ${{ github.repository_owner }}
+          ACCEPTED_URL: ${{ steps.azure.outputs.webapp-url }}
         run: |
-          dotnet build SocksShoppingStore/SocksShoppingStore.csproj -c Release
-          COVERLET=~/.dotnet/tools/coverlet
-          APPDLL="SocksShoppingStore/bin/Release/net8.0/SocksShoppingStore.dll"
-          $COVERLET "$APPDLL" \
-            --target "dotnet" \
-            --targetargs "$APPDLL --urls http://127.0.0.1:5123" \
-            --format cobertura \
-            --output "coverage-ui/coverage.cobertura.xml" \
-            --include "[SocksShoppingStore]SocksShoppingStore.Controllers.*;[SocksShoppingStore]SocksShoppingStore.Services.*;[SocksShoppingStore]SocksShoppingStore.Data.*;[SocksShoppingStore]SocksShoppingStore.Middleware.*;[SocksShoppingStore]SocksShoppingStore.RequestMetrics*" \
-            --exclude "[SocksShoppingStore]AspNetCoreGeneratedDocument.*" \
-            --exclude-by-file "**/*.cshtml;**/Views/*" &
-          # wait for health
-          for i in {1..30}; do curl -fsSL "http://127.0.0.1:5123/healthz" >/dev/null && echo up && break || sleep 1; done
-          BASE_URL=http://127.0.0.1:5123 RUN_UI_TESTS=1 IGNORE_CERT_ERRORS=0 USE_TEST_FACTORY=0 \
-          dotnet test SocksShoppingStore.Tests/SocksShoppingStore.Tests.csproj -c Release --filter "TestCategory=UI-Smoke" --logger "trx;LogFileName=ui-coverage.trx"
-          # stop server (coverlet target)
-          pkill -f "SocksShoppingStore.dll" || true
-      - name: Upload coverage artifacts
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
+          set -euo pipefail
+          test -n "$ACCEPTED_URL"
+
+  cleanup-release:
+    name: Cleanup accepted release transport
+    needs: [main-tests, quality-gate, deliver-pages, deliver-azure]
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && needs.deliver-pages.result == 'success' && needs.deliver-azure.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
         with:
-          name: coverage-main
-          path: |
-            SocksShoppingStore.Tests/TestResults/Coverage
-            **/coverage.opencover.xml
-            coverage-ui/coverage.cobertura.xml
-      - name: Upload TRX (non-UI + UI)
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
-        with:
-          name: trx-main
-          path: |
-            SocksShoppingStore.Tests/TestResults/Coverage/main.trx
-            SocksShoppingStore.Tests/TestResults/UI/ui.trx
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Delete and verify exact run-owned temporary artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.main-tests.outputs.artifact-id }}
+        run: python3 ci/release_candidate.py cleanup
 
   manual-ui:
-    if: github.event_name == 'workflow_dispatch' && inputs.run_ui == 'true'
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.run_ui == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # actions/setup-dotnet@v6.0.0
         with:
           dotnet-version: '8.0.x'
@@ -362,11 +374,6 @@ jobs:
           IGNORE_CERT_ERRORS: '0'
         run: |
           dotnet test SocksShoppingStore.Tests/SocksShoppingStore.Tests.csproj -c Release --filter "TestCategory=UI-Smoke" --logger "trx;LogFileName=ui.trx"
-      - name: Upload Allure results
+      - name: Retain manual UI evidence in job logs only
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
-        with:
-          name: allure-results-ui
-          path: |
-            allure-results
-            **/allure-results
+        run: echo "Raw browser diagnostics are not uploaded from the public repository."
