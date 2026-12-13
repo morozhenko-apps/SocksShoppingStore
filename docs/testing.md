@@ -92,53 +92,27 @@ Allure conventions:
 
 ## CI Workflow
 
-Source authority: `.github/workflows/test-and-report.yml`; the public-runner
-selection contract is `ci/test_runner_routing.py`. All three jobs declare
-`ubuntu-latest`; dispatch accepts only `runner=hosted`. No workflow edit or live
-run is part of documentation cleanup.
+Mode A. Native PRs into both permanent branches verify the exact prospective integration identity on GitHub-hosted Linux. The external RunnerRouter remains the sole automatic branch-push dispatcher; missing or ambiguous reuse evidence retains normal dispatch. Manual branch checks and annotated-tag verification remain independent. Only superseded PR runs cancel automatically. No release or provider mutation is authorized by this source migration.
 
 <a id="dev-branch"></a>
 
 ### Branch And Pull Request Checks
 
-The `quick` job runs for pull requests targeting main and for routed/manual
-branch `workflow_dispatch`. The external dispatcher owns automatic branch scheduling; the
-workflow has no direct push trigger. It runs the fast Unit + Integration +
-API-Smoke filter with `USE_TEST_FACTORY=1` and `RUN_UI_TESTS=0`, plus the Python
-runner contracts. Ordinary branch/PR jobs do not collect or publish reports,
-start UI smoke or deploy. A newer run for the same branch/PR cancels the old one.
+The existing fast Unit/Integration/API-Smoke partition runs once through the in-memory factory, after CI contract checks and NuGet high/critical vulnerability admission. No local push trigger competes with the external dispatcher. Explicit manual UI remains hosted and branch-only.
 
 <a id="main-branch-and-pull-requests"></a>
 
 ### Tagged Release Regression And Publication
 
-The `main-tests` job is selected only by tag `workflow_dispatch`, then checks
-that `vX.Y.Z` is an annotated tag on current origin/main HEAD. Tagged runs are
-not auto-cancelled. This job:
+The existing tag dispatch validates an annotated semantic-version tag against current main HEAD. The release quality job has read-only repository permissions. Run non-UI coverage once, then run UI-Smoke once against the instrumented server on the existing local HTTP port; require graceful server shutdown and real coverage output. Generate the Allure and coverage reports only after successful checks. Publish the .NET app locally, verify empty secret configuration, exclude debugging files and freeze exact app/report ZIPs and a minimal checksum/source manifest. Only the exact three candidate files travel in one run-owned one-day artifact. Raw test results, screenshots and attachments are not uploaded from this public repository; public report generation uses passed synthetic test results without raw attachments, parameters or exception details.
 
-- starts the app over HTTP on `http://127.0.0.1:5123` with
-  `FreeTier__Enabled=false`, both rate limits set to 1000 and
-  `HttpsRedirect__Enabled=false`;
-- runs non-UI tests through the factory with `coverlet.runsettings`;
-- runs `UI-Smoke` separately against the server without test-process coverage;
-- aggregates Allure results, generates Allure and ReportGenerator HTML, and
-  publishes the report site to the `gh-pages` branch;
-- publishes/deploys the application through the existing Azure step;
-- includes the separate running-server `coverlet.console` UI instrumentation
-  step and result collection. Its existence is not a fresh coverage measurement.
-
-Exact commands, permissions, secrets and ordering remain in the unchanged
-workflow. A documentation change does not establish that any job succeeded.
+The aggregate gate independently verifies the two immutable candidate digests. The separate hosted Pages and Azure jobs depend on the successful gate and download by exact artifact ID. Pages reconciles and verifies committed destination file bytes; Azure uses the existing publish-profile action and requires its acceptance output, without inventing independent provider readback. The Azure automatic repeat admission is deliberately conservative: a prior ambiguous delivery attempt or repeated run blocks until the destination can be reconciled. This is a safe limitation, not a fully implemented provider retry protocol. After both deliveries report success, a separate job deletes the exact run-owned transport artifact and verifies absence. Failed/ambiguous delivery retains it for retry or one-day expiry. The actual tagged pipeline, UI instrumentation, report sanitization, provider acceptance, retry/reconciliation and cleanup require separate authorized validation; PR CI does not prove them. No additional provider credential or deployment route is introduced. Roll back with scoped executable/docs reverts.
 
 ### Manual UI run
 
-Explicit `workflow_dispatch` with `run_ui=true` selects the separate hosted
-`manual-ui` job, including on a branch. It starts the app and runs UI-Smoke; it
-does not publish reports or deploy to Azure. It may run alongside the selected
-branch/release job; normal fast verification does not need this input.
+Explicit branch workflow_dispatch with run_ui=true selects the hosted UI smoke job without deployment. Raw browser diagnostics remain job-local. The ordinary quick partition is independent.
 
-The [isolation record](PUBLIC_ACTIONS_RUNNER_ISOLATION_2026-10-18.md) retains the
-historical risk and the distinction between current source and live runner proof.
+The [isolation record](PUBLIC_ACTIONS_RUNNER_ISOLATION_2026-10-18.md) retains the historical risk and distinguishes current source from live runner proof.
 
 ## Coverage Collection
 
@@ -149,8 +123,8 @@ Coverage runsettings files live at repo root:
 - `coverlet.api.runsettings`
 
 Coverage/report generation belongs to the tagged release lane, not ordinary
-branch or PR checks. The additional `coverlet.console` step instruments the
-running application for UI coverage; do not confuse it with covering the Selenium
+branch or PR checks. The tagged `coverlet.console` step instruments the
+running application for the single UI-Smoke pass; do not confuse it with covering the Selenium
 test process. Local scoped collection remains available:
 
 ```bash
