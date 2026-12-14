@@ -49,12 +49,23 @@ def archive_files(root):
     return files
 
 
+def unique_object(pairs):
+    result = {}
+    seen = set()
+    for key, value in pairs:
+        normalized = key.casefold()
+        require(normalized not in seen)
+        seen.add(normalized)
+        result[key] = value
+    return result
+
+
 def app_config(files):
     for p, name in files:
         require(not re.search(r"\.(pdb|pfx|p12|pem|key|snk|log|trx|sqlite|db)$", name, re.I))
         require("secrets.json" not in name.lower())
-        if re.fullmatch(r"appsettings(?:\.[A-Za-z0-9_-]+)?\.json", name, re.I):
-            value = json.loads(p.read_text(encoding="utf-8-sig"))
+        if re.fullmatch(r"appsettings(?:\.[A-Za-z0-9_-]+)?\.json", PurePosixPath(name).name, re.I):
+            value = json.loads(p.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_object)
             def inspect(obj):
                 if isinstance(obj, dict):
                     for k, v in obj.items():
@@ -246,18 +257,56 @@ def pages_admission():
         f.write(f"deliver={str(deliver).lower()}\n")
 
 
+def run_artifacts(run, revision):
+    """Validate the entire bounded run inventory before any destructive call."""
+    rows = []
+    total = None
+    ids, names = set(), set()
+    for page in range(1, 101):
+        data = api(f"/actions/runs/{run}/artifacts?per_page=100&page={page}")
+        count = data["total_count"]
+        batch = data["artifacts"]
+        require(type(count) is int and 0 <= count <= 10000
+                and isinstance(batch, list) and len(batch) <= 100)
+        if total is None:
+            total = count
+        require(count == total)
+        for a in batch:
+            ident, name = a["id"], a["name"]
+            owner = a["workflow_run"]
+            require(type(ident) is int and ident > 0 and ident not in ids
+                    and isinstance(name, str) and name not in names
+                    and re.fullmatch(r"socks-release-" + run + r"-[1-9][0-9]*", name)
+                    and owner["id"] == int(run) and owner["head_sha"] == revision)
+            ids.add(ident)
+            names.add(name)
+            rows.append(a)
+        require(len(rows) <= total)
+        if len(rows) == total:
+            return rows
+        require(batch)
+    raise ValueError("Incomplete artifact inventory")
+
+
 def cleanup():
     ident = os.environ["ARTIFACT_ID"]
-    require(re.fullmatch(r"[1-9][0-9]*", ident))
-    path = "/actions/artifacts/" + ident
-    a = api(path, missing=True)
-    if a is None:
-        return
-    require(a["id"] == int(ident) and a["workflow_run"]["id"] == int(os.environ["GITHUB_RUN_ID"])
-            and re.fullmatch(r"socks-release-" + os.environ["GITHUB_RUN_ID"] + r"-[1-9][0-9]*", a["name"]))
-    api(path, method="DELETE", missing=True)
-    require(api(path, missing=True) is None)
-
+    run = os.environ["GITHUB_RUN_ID"]
+    revision, _ = source()
+    require(re.fullmatch(r"[1-9][0-9]*", ident) and re.fullmatch(r"[1-9][0-9]*", run))
+    current = api("/actions/artifacts/" + ident, missing=True)
+    rows = run_artifacts(run, revision)
+    if current is not None:
+        require(current["id"] == int(ident)
+                and current["workflow_run"]["id"] == int(run)
+                and current["workflow_run"]["head_sha"] == revision
+                and any(a["id"] == int(ident) and a["name"] == current["name"] for a in rows))
+    else:
+        require(all(a["id"] != int(ident) for a in rows))
+    for a in rows:
+        path = "/actions/artifacts/" + str(a["id"])
+        api(path, method="DELETE", missing=True)
+        require(api(path, missing=True) is None)
+    require(not run_artifacts(run, revision))
 
 def main():
     actions = {"build": build, "verify": verify, "extract-reports": extract_reports, "reports": public_reports,
