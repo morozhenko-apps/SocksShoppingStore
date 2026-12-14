@@ -105,14 +105,64 @@ class CandidateTest(unittest.TestCase):
             finally:
                 os.chdir(cwd)
 
-    def test_cleanup_refuses_unrelated_artifact(self):
-        env = {"ARTIFACT_ID": "3", "GITHUB_RUN_ID": "7"}
-        with patch.dict(os.environ, env), patch.object(candidate, "api", return_value={"id": 3, "workflow_run": {"id": 8}, "name": "other"}):
-            with self.assertRaises(ValueError):
-                candidate.cleanup()
-        with patch.dict(os.environ, env), patch.object(candidate, "api", side_effect=[{"id": 3, "workflow_run": {"id": 7}, "name": "socks-release-7-1"}, None, None]) as mock:
+    def test_config_checks_nested_and_case_insensitive_duplicate_settings(self):
+        with tempfile.TemporaryDirectory() as work:
+            p = Path(work) / "settings.json"
+            for content in (
+                '{"Stripe":{"SecretKey":"fixture"}}',
+                '{"Stripe":{"SecretKey":"","secretkey":"fixture"}}',
+                '{"Stripe":{"SecretKey":"fixture","SecretKey":""}}',
+            ):
+                p.write_text(content)
+                with self.subTest(content=content), self.assertRaises(ValueError):
+                    candidate.app_config([(p, "nested/appsettings.Production.json")])
+            p.write_text('{"Stripe":{"SecretKey":""}}')
+            candidate.app_config([(p, "nested/appsettings.Production.json")])
+
+    def test_cleanup_exact_inventory_and_idempotency(self):
+        env = {"ARTIFACT_ID": "3", "GITHUB_RUN_ID": "7",
+               "GITHUB_SHA": "a" * 40, "GITHUB_REF_NAME": "v1.2.3"}
+        rows = [{"id": n, "workflow_run": {"id": 7, "head_sha": "a" * 40},
+                 "name": f"socks-release-7-{attempt}"}
+                for n, attempt in ((2, 1), (3, 2))]
+        deleted = []
+
+        def api(path, method="GET", missing=False):
+            if path.startswith("/actions/runs/7/artifacts?"):
+                return {"total_count": len(rows), "artifacts": list(rows)}
+            ident = int(path.rsplit("/", 1)[1])
+            if method == "DELETE":
+                deleted.append(ident)
+                rows[:] = [row for row in rows if row["id"] != ident]
+                return None
+            return next((row for row in rows if row["id"] == ident), None)
+
+        with patch.dict(os.environ, env), patch.object(candidate, "api", side_effect=api):
             candidate.cleanup()
-            self.assertEqual(mock.call_count, 3)
+            self.assertEqual(deleted, [2, 3])
+            self.assertEqual(rows, [])
+            candidate.cleanup()
+            self.assertEqual(deleted, [2, 3])
+
+    def test_cleanup_refuses_invalid_inventory_before_delete(self):
+        env = {"ARTIFACT_ID": "3", "GITHUB_RUN_ID": "7",
+               "GITHUB_SHA": "a" * 40, "GITHUB_REF_NAME": "v1.2.3"}
+        valid = {"id": 3, "workflow_run": {"id": 7, "head_sha": "a" * 40},
+                 "name": "socks-release-7-2"}
+        for invalid in (
+            valid | {"id": 4, "name": "unrelated"},
+            valid | {"id": 4},
+            valid | {"name": "socks-release-7-1"},
+            valid | {"id": 4, "name": "socks-release-7-1",
+                     "workflow_run": {"id": 8, "head_sha": "a" * 40}},
+            valid | {"id": 4, "name": "socks-release-7-1",
+                     "workflow_run": {"id": 7, "head_sha": "b" * 40}},
+        ):
+            with self.subTest(invalid=invalid), patch.dict(os.environ, env), patch.object(
+                    candidate, "api", side_effect=[valid, {"total_count": 2, "artifacts": [valid, invalid]}]) as mock:
+                with self.assertRaises(ValueError):
+                    candidate.cleanup()
+                self.assertFalse(any(call.kwargs.get("method") == "DELETE" for call in mock.call_args_list))
 
 
 if __name__ == "__main__":
